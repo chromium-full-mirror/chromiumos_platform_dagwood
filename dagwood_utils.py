@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import time
 
 from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import SymbolTableSection
@@ -15,42 +16,138 @@ import serial.tools.list_ports
 import usb
 
 
+DAGWOOD_BOARD_ID_ENV = "DAGWOOD_BOARD_ID"
+DAGWOOD_USB_VID = 0x18D1
+DAGWOOD_USB_PID = 0x5214
+DFU_USB_VID = 0x0483
+DFU_USB_PID = 0xDF11
+DFU_USB_ID = f"{DFU_USB_VID:04x}:{DFU_USB_PID:04x}"
 DAGWOOD_PORT_INFO = "Dagwood - Dagwood shell"
 DAGWOOD_EC_PORT_INFO = "Dagwood - EC shell"
 DAGWOOD_EC_ALT_PORT_INFO = "Dagwood - EC UART programming"
 
 
+class DeviceNotFoundError(ValueError):
+    """Raised when no matching Dagwood USB device is connected."""
+
+
+class MultipleBoardsError(ValueError):
+    """Raised when multiple Dagwood boards are connected without a board_id."""
+
+
+def resolve_board_id(board_id=None):
+    """Return explicit board_id or DAGWOOD_BOARD_ID environment default."""
+    return board_id or os.environ.get(DAGWOOD_BOARD_ID_ENV) or None
+
+
+def get_usb_serial(dev):
+    """Return a Dagwood USB device's serial number, failing if unreadable."""
+    try:
+        serial = dev.serial_number
+    except (ValueError, usb.core.USBError) as e:
+        raise ValueError(
+            f"Failed to read USB serial number from Dagwood device ({e})"
+        ) from e
+    if not serial:
+        raise ValueError(
+            "Connected Dagwood USB device reported an empty serial number"
+        )
+    return serial
+
+
+def get_usb_port_path(dev):
+    """Return topological USB path (e.g. '3-2.4.1') for dfu-util -p."""
+    bus = getattr(dev, "bus", None)
+    if bus is None:
+        return None
+    port_numbers = getattr(dev, "port_numbers", None)
+    if port_numbers:
+        ports = ".".join(str(p) for p in port_numbers)
+        return f"{bus}-{ports}"
+    port_number = getattr(dev, "port_number", None)
+    if port_number:
+        return f"{bus}-{port_number}"
+    return None
+
+
 def print_board_id(dev):
     version = dw_version(dev)
-    print(f"Board id: {dev.serial_number} version: {version}")
+    print(f"Board id: {get_usb_serial(dev)} version: {version}")
 
 
-def find_usb_device(board_id):
+def find_usb_devices(board_id=None, port_path=None, dfu=False):
+    """Return connected Dagwood (or STM32 DFU) USB devices."""
     device_spec = {
-        "manufacturer": "Google",
-        "product": "Dagwood",
+        "find_all": True,
+        "idVendor": DFU_USB_VID if dfu else DAGWOOD_USB_VID,
+        "idProduct": DFU_USB_PID if dfu else DAGWOOD_USB_PID,
     }
-
     if board_id:
         device_spec["serial_number"] = board_id
+    if port_path is not None:
+        device_spec["custom_match"] = (
+            lambda dev: get_usb_port_path(dev) == port_path
+        )
 
-    dev = usb.core.find(**device_spec)
-    if dev is None:
-        raise ValueError("Device not found")
+    try:
+        return list(usb.core.find(**device_spec))
+    except usb.core.USBError as e:
+        raise ValueError(f"USB enumeration failed ({e})") from e
 
-    print_board_id(dev)
 
-    return dev
+def wait_for_usb_device(
+    board_id=None, port_path=None, dfu=False, timeout_s=5.0
+):
+    """Poll until a matching Dagwood or STM32 DFU USB device enumerates."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            if find_usb_devices(
+                board_id=board_id, port_path=port_path, dfu=dfu
+            ):
+                return True
+        except ValueError:
+            pass
+        time.sleep(0.1)
+    return False
+
+
+def find_usb_device(board_id=None):
+    """Find the target Dagwood USB device.
+
+    Uses explicit board_id or DAGWOOD_BOARD_ID when set. When unset, selects
+    the sole connected Dagwood board or raises MultipleBoardsError if multiple
+    boards are connected.
+    """
+    target_id = resolve_board_id(board_id)
+    devs = find_usb_devices(board_id=target_id)
+    if not devs:
+        if target_id:
+            raise DeviceNotFoundError(
+                f"Device not found (board_id={target_id})"
+            )
+        raise DeviceNotFoundError("Device not found")
+
+    if target_id is None and len(devs) > 1:
+        serials = []
+        for dev in devs:
+            try:
+                serials.append(dev.serial_number or "<empty>")
+            except (ValueError, usb.core.USBError):
+                serials.append("<unreadable>")
+        joined = ", ".join(serials)
+        raise MultipleBoardsError(
+            f"Multiple Dagwood boards connected ({joined}); "
+            f"specify --board-id or set {DAGWOOD_BOARD_ID_ENV}"
+        )
+
+    print_board_id(devs[0])
+
+    return devs[0]
 
 
 def list_usb_devices():
-    device_spec = {
-        "find_all": True,
-        "manufacturer": "Google",
-        "product": "Dagwood",
-    }
-
-    for dev in usb.core.find(**device_spec):
+    for dev in find_usb_devices():
         print_board_id(dev)
 
 
@@ -146,8 +243,12 @@ def parse_arguments(argv):
     parser.add_argument(
         "--board-id",
         type=str,
+        default=os.environ.get(DAGWOOD_BOARD_ID_ENV),
         required=False,
-        help="Dagwood board serial number",
+        help=(
+            "Dagwood board serial number "
+            f"(defaults to ${DAGWOOD_BOARD_ID_ENV} if set)"
+        ),
     )
     parser.add_argument(
         "-r",

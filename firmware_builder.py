@@ -82,8 +82,24 @@ def bundle(opts):
 
 def test(opts):
     """Runs all of the unit tests for Dagwood firmware"""
+    metrics = firmware_pb2.FwTestMetricList()  # pylint: disable=no-member
 
-    # Nothing for now
+    try:
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "unittest",
+                "-v",
+                "build_from_chroot_unittest.py",
+            ],
+            check=True,
+            cwd=SELF_PATH,
+            env=os.environ,
+        )
+    finally:
+        with open(opts.metrics, "w", encoding="utf-8") as file:
+            file.write(json_format.MessageToJson(metrics))
 
 
 def main(argv):

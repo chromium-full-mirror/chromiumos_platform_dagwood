@@ -9,30 +9,31 @@ This builds and optionally flashes a Dagwood firmware from a ChromiumOS SDK
 chroot or Docker container, using zmake for setting up the toolchain,
 configuring and starting the build.
 
-Flashing is supported using openocd (default) or dfu-util.
+Flashing is supported using openocd (default, single board via ST-Link) or
+dfu-util (targets --board-id / $DAGWOOD_BOARD_ID or the sole connected board,
+pinned by USB port path and serialized via a host DFU lock).
 """
 
 import argparse
-import multiprocessing
+import contextlib
+import errno
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
 
 import dagwood_utils
-import usb.core
 
 
 SELF_PATH = Path(__file__).parent.resolve()
 DFU_UTIL = "dfu-util"
-DAGWOOD_USB_VID = 0x18D1
-DAGWOOD_USB_PID = 0x5214
-DFU_USB_VID = 0x0483
-DFU_USB_PID = 0xDF11
-DEVICE_USB_ID = f"{DFU_USB_VID:04x}:{DFU_USB_PID:04x}"
+# Leading NUL places the socket in Linux's abstract namespace: no filesystem
+# path or permissions needed, and the kernel releases it on process exit.
+DFU_LOCK_SOCKET = "\0dagwood-dfu.lock"
 PROJECT_NAME = "dagwood"
 OPENOCD_CFG = (
     SELF_PATH
@@ -113,55 +114,123 @@ def flash_openocd(build_path):
     )
 
 
-def is_usb_device_present(vid, pid, serial=None):
-    """Check if a USB device with the given VID:PID (and serial) is present."""
-    kwargs = {"idVendor": vid, "idProduct": pid}
-    if serial is not None:
-        kwargs["serial_number"] = serial
-    return usb.core.find(**kwargs) is not None
+@contextlib.contextmanager
+def dfu_lock(timeout_s=120.0):
+    """Acquire an exclusive host lock across DFU mode entry and programming."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    deadline = time.monotonic() + timeout_s
+    waited = False
+    try:
+        while True:
+            try:
+                sock.bind(DFU_LOCK_SOCKET)
+                break
+            except OSError as e:
+                if e.errno != errno.EADDRINUSE:
+                    raise
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        f"Timed out after {timeout_s:.0f}s waiting for DFU "
+                        "lock."
+                    ) from e
+                if not waited:
+                    print("Waiting for active Dagwood DFU lock...")
+                    waited = True
+                time.sleep(0.2)
+        yield
+    finally:
+        sock.close()
 
 
 def enter_dfu_if_needed(board_id=None, timeout_s=5.0):
-    """Ensure the Dagwood board is in STM32 DFU mode, triggering it via USB."""
-    # Note: this matches any connected STM32 device in DFU mode since the ROM
-    # bootloader DFU descriptor cannot be filtered by Dagwood board serial.
-    if is_usb_device_present(DFU_USB_VID, DFU_USB_PID):
-        print(f"Found device already in STM32 DFU mode ({DEVICE_USB_ID}).")
-        return
+    """Ensure the target Dagwood board is in STM32 DFU mode.
+
+    Returns:
+        The target board's topological USB port path (e.g. '3-2.4'), or None if
+        unavailable.
+    """
+    target_id = dagwood_utils.resolve_board_id(board_id)
+    try:
+        dfu_devs = dagwood_utils.find_usb_devices(dfu=True)
+    except ValueError as e:
+        raise RuntimeError(str(e)) from e
 
     try:
-        usb_dev = dagwood_utils.find_usb_device(board_id)
-    except (ValueError, usb.core.USBError) as e:
-        raise RuntimeError(
-            f"Neither a running Dagwood device nor an STM32 DFU device "
-            f"({DEVICE_USB_ID}) was found ({e})."
-        ) from e
+        usb_dev = dagwood_utils.find_usb_device(target_id)
+    except dagwood_utils.DeviceNotFoundError as lookup_error:
+        if not dfu_devs:
+            raise RuntimeError(
+                "Neither a running Dagwood device nor an STM32 DFU device "
+                f"({dagwood_utils.DFU_USB_ID}) was found ({lookup_error})."
+            ) from lookup_error
+        if target_id is not None:
+            raise RuntimeError(
+                f"Dagwood device {target_id} was not found in application "
+                f"mode, and pre-existing STM32 DFU device "
+                f"({dagwood_utils.DFU_USB_ID}) cannot be verified by serial "
+                "number."
+            ) from lookup_error
+        if len(dfu_devs) > 1:
+            raise RuntimeError(
+                f"Multiple STM32 DFU devices ({len(dfu_devs)}) connected; "
+                "disconnect extra DFU devices before flashing."
+            ) from lookup_error
 
-    print("Requesting Dagwood to reboot into STM32 DFU mode...")
+        print(
+            "Found device already in STM32 DFU mode "
+            f"({dagwood_utils.DFU_USB_ID})."
+        )
+        return dagwood_utils.get_usb_port_path(dfu_devs[0])
+    except ValueError as e:
+        raise RuntimeError(str(e)) from e
+
+    if target_id is None and dfu_devs:
+        raise RuntimeError(
+            "Both a running Dagwood board and an STM32 DFU device "
+            f"({dagwood_utils.DFU_USB_ID}) are connected; specify --board-id "
+            f"or set {dagwood_utils.DAGWOOD_BOARD_ID_ENV}."
+        )
+
+    try:
+        resolved_id = dagwood_utils.get_usb_serial(usb_dev)
+    except ValueError as e:
+        raise RuntimeError(str(e)) from e
+
+    port_path = dagwood_utils.get_usb_port_path(usb_dev)
+    if port_path is None:
+        if dfu_devs:
+            raise RuntimeError(
+                f"Dagwood ({resolved_id}) USB port path is unavailable; "
+                f"cannot isolate DFU flash while another "
+                f"{dagwood_utils.DFU_USB_ID} device is connected."
+            )
+        try:
+            connected_boards = dagwood_utils.find_usb_devices()
+        except ValueError as e:
+            raise RuntimeError(str(e)) from e
+        if len(connected_boards) > 1:
+            raise RuntimeError(
+                f"Dagwood ({resolved_id}) USB port path is unavailable; "
+                f"cannot isolate DFU flash across {len(connected_boards)} "
+                "connected Dagwood boards."
+            )
+
+    port_label = f" on USB path {port_path}" if port_path else ""
+    print(
+        f"Requesting Dagwood ({resolved_id}){port_label} to reboot into "
+        "STM32 DFU mode..."
+    )
     dagwood_utils.dw_dfu(usb_dev)
 
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if is_usb_device_present(DFU_USB_VID, DFU_USB_PID):
-            time.sleep(0.2)
-            return
-        time.sleep(0.1)
-
-    raise RuntimeError(
-        f"Timed out waiting for Dagwood to enter DFU mode ({DEVICE_USB_ID})."
-    )
-
-
-def wait_for_dagwood_boot(board_id=None, timeout_s=5.0):
-    """Wait for Dagwood to re-enumerate in normal application mode after DFU."""
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if is_usb_device_present(
-            DAGWOOD_USB_VID, DAGWOOD_USB_PID, serial=board_id
-        ):
-            return True
-        time.sleep(0.2)
-    return False
+    if not dagwood_utils.wait_for_usb_device(
+        port_path=port_path, dfu=True, timeout_s=timeout_s
+    ):
+        raise RuntimeError(
+            f"Timed out waiting for Dagwood ({resolved_id}) to enter DFU mode "
+            f"({dagwood_utils.DFU_USB_ID}){port_label}."
+        )
+    time.sleep(0.2)
+    return port_path
 
 
 def flash_dfu(build_path, board_id=None):
@@ -181,35 +250,42 @@ def flash_dfu(build_path, board_id=None):
     if not bin_path.is_file():
         raise FileNotFoundError(f"Could not find firmware binary: {bin_path}")
 
-    enter_dfu_if_needed(board_id)
+    target_id = dagwood_utils.resolve_board_id(board_id)
+    with dfu_lock():
+        port_path = enter_dfu_if_needed(target_id)
 
-    dfu_cmd = [
-        DFU_UTIL,
-        f"-d,{DEVICE_USB_ID}",
-        "-s",
-        "0x8000000:leave",
-        "-a",
-        "0",
-        "-D",
-        str(bin_path),
-    ]
-    proc = subprocess.run(
-        dfu_cmd,
-        check=False,
-        env=os.environ,
-    )
-    # The STM32H7 ROM bootloader jumps to the application during the final
-    # DFU_GETSTATUS poll on ":leave", which can cause dfu-util to exit with 74
-    # (EX_IOERR) even though manifestation succeeded.
-    if proc.returncode not in (0, 74):
-        raise subprocess.CalledProcessError(proc.returncode, dfu_cmd)
-
-    if not wait_for_dagwood_boot(board_id):
-        if proc.returncode != 0:
-            raise subprocess.CalledProcessError(proc.returncode, dfu_cmd)
-        print(
-            "Warning: Timed out waiting for Dagwood USB device to re-enumerate."
+        dfu_cmd = [
+            DFU_UTIL,
+            f"-d,{dagwood_utils.DFU_USB_ID}",
+            "-s",
+            "0x8000000:leave",
+            "-a",
+            "0",
+            "-D",
+            str(bin_path),
+        ]
+        if port_path:
+            dfu_cmd.extend(["-p", port_path])
+        proc = subprocess.run(
+            dfu_cmd,
+            check=False,
+            env=os.environ,
         )
+        # The STM32H7 ROM bootloader jumps to the application during the final
+        # DFU_GETSTATUS poll on ":leave", which can cause dfu-util to exit with
+        # 74 (EX_IOERR) even though manifestation succeeded.
+        if proc.returncode not in (0, 74):
+            raise subprocess.CalledProcessError(proc.returncode, dfu_cmd)
+
+        if not dagwood_utils.wait_for_usb_device(
+            board_id=target_id, port_path=port_path
+        ):
+            if proc.returncode != 0:
+                raise subprocess.CalledProcessError(proc.returncode, dfu_cmd)
+            print(
+                "Warning: Timed out waiting for Dagwood USB device to "
+                "re-enumerate."
+            )
 
 
 def get_built_version(build_path):
@@ -239,7 +315,9 @@ def get_running_version(board_id=None):
     try:
         usb_dev = dagwood_utils.find_usb_device(board_id)
         return dagwood_utils.dw_version(usb_dev)
-    except (ValueError, usb.core.USBError) as e:
+    except dagwood_utils.MultipleBoardsError as e:
+        raise RuntimeError(str(e)) from e
+    except ValueError as e:
         print(
             f"Warning: Could not query running Dagwood firmware version ({e})."
         )
@@ -251,8 +329,10 @@ def should_flash(build_path, board_id=None, force=False):
     built_version = get_built_version(build_path)
     running_version = get_running_version(board_id)
 
+    board_label = f" ({board_id})" if board_id else ""
     print(
-        f"Dagwood firmware version: running={running_version}, target={built_version}"
+        f"Dagwood{board_label} firmware version: "
+        f"running={running_version}, target={built_version}"
     )
 
     if (
@@ -264,12 +344,12 @@ def should_flash(build_path, board_id=None, force=False):
     ):
         if not force:
             print(
-                f"Dagwood is already running {running_version}; "
+                f"Dagwood{board_label} is already running {running_version}; "
                 "skipping flash (use --force to override)."
             )
             return False
         print(
-            f"Dagwood is already running {running_version}; "
+            f"Dagwood{board_label} is already running {running_version}; "
             "flashing anyway (--force)."
         )
 
@@ -311,8 +391,12 @@ def main(argv):
     parser.add_argument(
         "--board-id",
         type=str,
+        default=None,
         required=False,
-        help="Dagwood board USB serial number",
+        help=(
+            "Dagwood board USB serial number "
+            f"(defaults to ${dagwood_utils.DAGWOOD_BOARD_ID_ENV} if set)"
+        ),
     )
     parser.add_argument(
         "--flasher",
@@ -352,13 +436,14 @@ def main(argv):
         build_firmware(build_path, args)
 
     if args.flash or args.flash_only:
-        if not should_flash(build_path, args.board_id, args.force):
-            return 0
+        board_id = dagwood_utils.resolve_board_id(args.board_id)
         try:
+            if not should_flash(build_path, board_id, args.force):
+                return 0
             if args.flasher == "openocd":
                 flash_openocd(build_path)
             elif args.flasher == "dfu":
-                flash_dfu(build_path, args.board_id)
+                flash_dfu(build_path, board_id)
         except RuntimeError as e:
             print(f"Error: {e}", file=sys.stderr)
             return 1
