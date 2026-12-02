@@ -105,8 +105,7 @@ def main(argv):
     finally:
         if platform.temp_bin and os.path.exists(platform.bin_file):
             os.remove(platform.bin_file)
-
-    dagwood_utils.dw_ec_uart_select_alt(usb_dev, False)
+        dagwood_utils.dw_ec_uart_select_alt(usb_dev, False)
 
     platform.exit_bootloader()
 
