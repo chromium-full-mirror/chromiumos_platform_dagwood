@@ -207,6 +207,38 @@
 		compatible = "cros,ec-acok";
 		acok-gpios = <&gpioe 0 GPIO_ACTIVE_HIGH>;
 	};
+
+	kbd_matrix: kbd-matrix {
+		compatible = "cros,kbd-matrix";
+		/* KSI0..KSI7 (J1 pins 3..10) */
+		ksi-gpios = <&gpiok 0 GPIO_ACTIVE_HIGH>, /* KSI0: MCU_OUT_KBD_SCANIN_A_ODL */
+			    <&gpiok 1 GPIO_ACTIVE_HIGH>, /* KSI1: MCU_OUT_KBD_SCANIN_B_ODL */
+			    <&gpiok 2 GPIO_ACTIVE_HIGH>, /* KSI2: MCU_OUT_KBD_SCANIN_C_ODL */
+			    <&gpiok 3 GPIO_ACTIVE_HIGH>, /* KSI3: MCU_OUT_KBD_SCANIN_D_ODL */
+			    <&gpiok 4 GPIO_ACTIVE_HIGH>, /* KSI4: MCU_OUT_KBD_SCANIN_E_ODL */
+			    <&gpiok 5 GPIO_ACTIVE_HIGH>, /* KSI5: MCU_OUT_KBD_SCANIN_F_ODL */
+			    <&gpiok 6 GPIO_ACTIVE_HIGH>, /* KSI6: MCU_OUT_KBD_SCANIN_G_ODL */
+			    <&gpiok 7 GPIO_ACTIVE_HIGH>; /* KSI7: MCU_OUT_KBD_SCANIN_H_ODL */
+		/* KSO0..KSO17 (J1 pins 26..11, 28, 27) */
+		kso-gpios = <&gpioj 1 GPIO_ACTIVE_HIGH>,  /* KSO0:  MCU_IN_KBD_SCANOUT_B_INT */
+			    <&gpioj 6 GPIO_ACTIVE_HIGH>,  /* KSO1:  MCU_IN_KBD_SCANOUT_G_INT */
+			    <&gpioj 8 GPIO_ACTIVE_HIGH>,  /* KSO2:  MCU_IN_KBD_SCANOUT_J_INT */
+			    <&gpioj 0 GPIO_ACTIVE_HIGH>,  /* KSO3:  MCU_IN_KBD_SCANOUT_A */
+			    <&gpioj 2 GPIO_ACTIVE_HIGH>,  /* KSO4:  MCU_IN_KBD_SCANOUT_C */
+			    <&gpioj 3 GPIO_ACTIVE_HIGH>,  /* KSO5:  MCU_IN_KBD_SCANOUT_D */
+			    <&gpioj 4 GPIO_ACTIVE_HIGH>,  /* KSO6:  MCU_IN_KBD_SCANOUT_E */
+			    <&gpioj 5 GPIO_ACTIVE_HIGH>,  /* KSO7:  MCU_IN_KBD_SCANOUT_F */
+			    <&gpioj 10 GPIO_ACTIVE_HIGH>, /* KSO8:  MCU_IN_KBD_SCANOUT_L_INT */
+			    <&gpioj 11 GPIO_ACTIVE_HIGH>, /* KSO9:  MCU_IN_KBD_SCANOUT_M_INT */
+			    <&gpioj 12 GPIO_ACTIVE_HIGH>, /* KSO10: MCU_IN_KBD_SCANOUT_N_INT */
+			    <&gpioj 7 GPIO_ACTIVE_HIGH>,  /* KSO11: MCU_IN_KBD_SCANOUT_H */
+			    <&gpioj 9 GPIO_ACTIVE_HIGH>,  /* KSO12: MCU_IN_KBD_SCANOUT_K */
+			    <&gpioj 13 GPIO_ACTIVE_HIGH>, /* KSO13: MCU_IN_KBD_SCANOUT_P */
+			    <&gpioh 3 GPIO_ACTIVE_HIGH>,  /* KSO14: MCU_IN_KBD_SCANOUT_S */
+			    <&gpioh 4 GPIO_ACTIVE_HIGH>,  /* KSO15: MCU_IN_KBD_SCANOUT_T */
+			    <&gpioj 14 GPIO_ACTIVE_HIGH>, /* KSO16: MCU_IN_KBD_SCANOUT_Q_INT */
+			    <&gpioj 15 GPIO_ACTIVE_HIGH>; /* KSO17: MCU_IN_KBD_SCANOUT_R_INT */
+	};
 };
 
 &pinctrl {

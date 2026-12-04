@@ -24,6 +24,8 @@
 #define USB_REQ_AP_SET_SIGNAL 15
 #define USB_REQ_DFU 16
 #define USB_REQ_AP_GET_TIMINGS 17
+#define USB_REQ_KBD_SET_KSI 18
+#define USB_REQ_KBD_GET_STATE 19
 
 #define USB_REQUEST_MAX_BUF_SIZE 128
 
@@ -84,6 +86,12 @@ struct usb_ap_timings {
 struct usb_fan_pwm {
 	uint32_t frequency;
 	uint32_t duty_cycle;
+};
+
+struct usb_kbd_state {
+	uint32_t kso;
+	uint8_t ksi;
+	uint8_t reserved[3];
 };
 
 struct usb_request_callback {

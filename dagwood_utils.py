@@ -318,6 +318,8 @@ USB_REQ_AP_SET_ACOK = 14
 USB_REQ_AP_SET_SIGNAL = 15
 USB_REQ_DFU = 16
 USB_REQ_AP_GET_TIMINGS = 17
+USB_REQ_KBD_SET_KSI = 18
+USB_REQ_KBD_GET_STATE = 19
 
 # AP signals bitmask
 AP_SIG_EN_S5 = 1 << 0
@@ -497,3 +499,17 @@ def dw_ap_get_timings(dev):
         ),
         "pwrbtn_pulse_width_us": pwrbtn_pulse_width_us,
     }
+
+
+def dw_kbd_set_ksi(dev, drive_low_mask):
+    """Set keyboard KSI drive-low bitmask (bit i == 1 pulls KSIi low)."""
+    dev.ctrl_transfer(
+        TO_DEV_REQ_TYPE, 0, drive_low_mask & 0xFF, USB_REQ_KBD_SET_KSI, 0
+    )
+
+
+def dw_kbd_get_state(dev):
+    """Read keyboard matrix pin levels from Dagwood: returns (kso_mask, ksi_mask)."""
+    buf = dev.ctrl_transfer(TO_HOST_REQ_TYPE, 0, 0, USB_REQ_KBD_GET_STATE, 8)
+    kso_mask, ksi_mask = struct.unpack("<IB3x", buf)
+    return kso_mask, ksi_mask

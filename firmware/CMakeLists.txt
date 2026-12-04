@@ -61,6 +61,7 @@ target_sources_ifdef(CONFIG_DT_HAS_CROS_NPCX_BOOT_ENABLED app PRIVATE src/npcx_b
 target_sources_ifdef(CONFIG_DT_HAS_CROS_I2C_TARGET_MEMORY_ENABLED app PRIVATE src/i2c_target.c)
 target_sources_ifdef(CONFIG_DT_HAS_CROS_I2C_MUX_ENABLED app PRIVATE src/i2c_mux.c)
 target_sources_ifdef(CONFIG_DT_HAS_CROS_FAKE_FAN_ENABLED app PRIVATE src/fake_fan.c)
+target_sources_ifdef(CONFIG_DT_HAS_CROS_KBD_MATRIX_ENABLED app PRIVATE src/kbd.c)
 
 add_subdirectory(src/emul_ap_pwrseq)
 

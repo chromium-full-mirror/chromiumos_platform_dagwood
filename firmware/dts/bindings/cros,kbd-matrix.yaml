@@ -1,0 +1,19 @@
+# Copyright 2026 The ChromiumOS Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+description: |
+  Keyboard matrix KSI and KSO pins connected via the MECC keyboard flex cable.
+
+compatible: "cros,kbd-matrix"
+
+properties:
+  ksi-gpios:
+    type: phandle-array
+    required: true
+    description: Keyboard Scan In (KSI0..KSI7) GPIOs driven by Dagwood to EC.
+
+  kso-gpios:
+    type: phandle-array
+    required: true
+    description: Keyboard Scan Out (KSO0..KSO17) GPIOs driven by EC to Dagwood.
