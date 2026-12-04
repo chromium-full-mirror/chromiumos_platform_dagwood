@@ -1,0 +1,8 @@
+# Copyright 2026 The ChromiumOS Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# Valid device-tree compatible string prefixes used in Dagwood firmware.
+# The format is:
+#  vendor-prefix<TAB>vendor name
+cros	The ChromiumOS Embedded Controller Project
