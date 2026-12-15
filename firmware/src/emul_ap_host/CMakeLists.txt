@@ -6,4 +6,5 @@ zephyr_include_directories(${CMAKE_CURRENT_SOURCE_DIR}/..)
 
 target_sources_ifdef(CONFIG_DT_HAS_CROS_ESPI_EMULATOR_ENABLED app PRIVATE
   espi/espi_emulator.c
+  espi/espi_shell.c
 )
