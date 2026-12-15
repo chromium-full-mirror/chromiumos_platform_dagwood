@@ -337,7 +337,7 @@ Defined in [`usb_request.h`](firmware/src/usb_request.h) and wrapped in
 | `22` | `USB_REQ_ESPI_GET_STATUS` | Dev -> Host | `dw_espi_get_status(dev)` |
 | `23` | `USB_REQ_ESPI_VW_SET` | Host -> Dev | `dw_espi_vw_set_raw(dev, idx, data)` / `dw_espi_vw_set(dev, name, level)` |
 | `24` | `USB_REQ_ESPI_VW_GET` | Dev -> Host | `dw_espi_vw_get(dev)` |
-| `25` | `USB_REQ_ESPI_CFG_GET` | Host -> Dev, Dev -> Host | `dw_espi_cfg_get(dev, reg_addr)` |
+| `25` | `USB_REQ_ESPI_CFG_GET` | Dev -> Host | `dw_espi_cfg_get(dev, reg_addr)` |
 | `26` | `USB_REQ_ESPI_CFG_SET` | Host -> Dev | `dw_espi_cfg_set(dev, reg_addr, val)` |
 
 ### 6.3 Running the On-Device Test Suite

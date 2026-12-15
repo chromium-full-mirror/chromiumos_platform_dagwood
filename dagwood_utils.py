@@ -320,6 +320,13 @@ USB_REQ_DFU = 16
 USB_REQ_AP_GET_TIMINGS = 17
 USB_REQ_KBD_SET_KSI = 18
 USB_REQ_KBD_GET_STATE = 19
+USB_REQ_ESPI_RESET = 20
+USB_REQ_ESPI_INIT = 21
+USB_REQ_ESPI_GET_STATUS = 22
+USB_REQ_ESPI_VW_SET = 23
+USB_REQ_ESPI_VW_GET = 24
+USB_REQ_ESPI_CFG_GET = 25
+USB_REQ_ESPI_CFG_SET = 26
 
 # AP signals bitmask
 AP_SIG_EN_S5 = 1 << 0
@@ -513,3 +520,139 @@ def dw_kbd_get_state(dev):
     buf = dev.ctrl_transfer(TO_HOST_REQ_TYPE, 0, 0, USB_REQ_KBD_GET_STATE, 8)
     kso_mask, ksi_mask = struct.unpack("<IB3x", buf)
     return kso_mask, ksi_mask
+
+
+# Controller-to-Target Virtual Wire (index, bit_pos) map
+ESPI_CTRL_VWS = {
+    "slp_s3": (0x02, 0),
+    "slp_s4": (0x02, 1),
+    "slp_s5": (0x02, 2),
+    "sus_stat": (0x03, 0),
+    "pltrst": (0x03, 1),
+    "oob_rst_warn": (0x03, 2),
+    "host_rst_warn": (0x07, 0),
+    "smiout": (0x07, 1),
+    "nmiout": (0x07, 2),
+    "sus_warn": (0x41, 0),
+    "sus_pwrdn_ack": (0x41, 1),
+    "slp_a": (0x41, 3),
+    "slp_lan": (0x42, 0),
+    "slp_wlan": (0x42, 1),
+    "host_c10": (0x47, 0),
+}
+
+ESPI_STATUS_STRUCT_FMT = "<BBBBHHIIIBBBBBBBBBBHHH"
+ESPI_STATUS_STRUCT_SIZE = struct.calcsize(ESPI_STATUS_STRUCT_FMT)
+
+
+def _unpack_espi_status(buf):
+    fields = struct.unpack(
+        ESPI_STATUS_STRUCT_FMT, bytes(buf[:ESPI_STATUS_STRUCT_SIZE])
+    )
+    return {
+        "link_ready": bool(fields[0]),
+        "reset_deasserted": bool(fields[1]),
+        "alert_pin": fields[2],
+        "last_rsp_code": fields[3],
+        "target_status": fields[4],
+        "alert_count": fields[5],
+        "dev_id": fields[6],
+        "gen_cfg": fields[7],
+        "vw_cfg": fields[8],
+        "vw_rx_idx04": fields[9],
+        "vw_rx_idx05": fields[10],
+        "vw_rx_idx06": fields[11],
+        "vw_rx_idx40": fields[12],
+        "vw_tx_idx02": fields[13],
+        "vw_tx_idx03": fields[14],
+        "vw_tx_idx07": fields[15],
+        "vw_tx_idx41": fields[16],
+        "vw_tx_idx42": fields[17],
+        "vw_tx_idx47": fields[18],
+        "sci_pulse_count": fields[19],
+        "smi_pulse_count": fields[20],
+        "wake_pulse_count": fields[21],
+        # Decoded Target-to-Controller signals
+        "oob_rst_ack": (fields[9] >> 0) & 1,
+        "wake_n": (fields[9] >> 2) & 1,
+        "pme_n": (fields[9] >> 3) & 1,
+        "boot_load_done": (fields[10] >> 0) & 1,
+        "error_fatal": (fields[10] >> 1) & 1,
+        "error_nonfatal": (fields[10] >> 2) & 1,
+        "boot_load_status": (fields[10] >> 3) & 1,
+        "sci_n": (fields[11] >> 0) & 1,
+        "smi_n": (fields[11] >> 1) & 1,
+        "rcin_n": (fields[11] >> 2) & 1,
+        "host_rst_ack": (fields[11] >> 3) & 1,
+        "sus_ack_n": (fields[12] >> 0) & 1,
+    }
+
+
+def dw_espi_reset(dev):
+    """Pulse ESPI_RST_N and reset the Dagwood eSPI emulator."""
+    dev.ctrl_transfer(TO_DEV_REQ_TYPE, 0, 0, USB_REQ_ESPI_RESET, 0)
+
+
+def dw_espi_init(dev):
+    """Run the eSPI link initialization and Virtual Wire channel handshake."""
+    dev.ctrl_transfer(TO_DEV_REQ_TYPE, 0, 0, USB_REQ_ESPI_INIT, 0)
+
+
+def dw_espi_get_status(dev):
+    """Query GET_STATUS on eSPI bus and return unpacked status dictionary."""
+    buf = dev.ctrl_transfer(
+        TO_HOST_REQ_TYPE, 0, 0, USB_REQ_ESPI_GET_STATUS, ESPI_STATUS_STRUCT_SIZE
+    )
+    return _unpack_espi_status(buf)
+
+
+def dw_espi_vw_get(dev):
+    """Service pending GET_VWIRE packets and return unpacked status dictionary."""
+    buf = dev.ctrl_transfer(
+        TO_HOST_REQ_TYPE, 0, 0, USB_REQ_ESPI_VW_GET, ESPI_STATUS_STRUCT_SIZE
+    )
+    return _unpack_espi_status(buf)
+
+
+def dw_espi_vw_set_raw(dev, index, vw_data):
+    """Send PUT_VWIRE with raw index and data byte (Valid[7:4] | Data[3:0])."""
+    arg = ((index & 0xFF) << 8) | (vw_data & 0xFF)
+    dev.ctrl_transfer(TO_DEV_REQ_TYPE, 0, arg, USB_REQ_ESPI_VW_SET, 0)
+
+
+def dw_espi_vw_set(dev, signal_name, level):
+    """Send PUT_VWIRE for a named Controller-to-Target signal."""
+    key = signal_name.lower()
+    if key not in ESPI_CTRL_VWS:
+        raise ValueError(f"Unknown eSPI Controller VW signal: {signal_name}")
+    idx, bit_pos = ESPI_CTRL_VWS[key]
+    vw_data = (1 << (bit_pos + 4)) | ((1 if level else 0) << bit_pos)
+    dw_espi_vw_set_raw(dev, idx, vw_data)
+
+
+def dw_espi_cfg_get(dev, reg_addr):
+    """Read a 32-bit Target Configuration register via GET_CONFIGURATION."""
+    if not 0 <= reg_addr <= 0x0FFF:
+        raise ValueError(
+            f"eSPI config register address out of range (0..0x0FFF): {reg_addr:#x}"
+        )
+    buf = dev.ctrl_transfer(
+        TO_HOST_REQ_TYPE, 0, reg_addr, USB_REQ_ESPI_CFG_GET, 4
+    )
+    return struct.unpack("<I", bytes(buf))[0]
+
+
+def dw_espi_cfg_set(dev, reg_addr, val):
+    """Write a 32-bit Target Configuration register via SET_CONFIGURATION."""
+    if not 0 <= reg_addr <= 0x0FFF:
+        raise ValueError(
+            f"eSPI config register address out of range (0..0x0FFF): {reg_addr:#x}"
+        )
+    if not 0 <= val <= 0xFFFFFFFF:
+        raise ValueError(
+            f"eSPI config register value out of range (0..0xFFFFFFFF): {val:#x}"
+        )
+    payload = struct.pack("<I", val)
+    dev.ctrl_transfer(
+        TO_DEV_REQ_TYPE, 0, reg_addr, USB_REQ_ESPI_CFG_SET, payload
+    )

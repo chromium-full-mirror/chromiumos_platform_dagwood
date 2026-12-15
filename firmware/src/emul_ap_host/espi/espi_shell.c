@@ -65,7 +65,7 @@ static int cmd_espi_init(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_espi_status(const struct shell *sh, size_t argc, char **argv)
 {
-	struct espi_emul_status st;
+	struct usb_espi_status st;
 	uint16_t live_status = 0;
 	int ret;
 
@@ -226,7 +226,7 @@ static int cmd_espi_vw_set(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_espi_vw_get(const struct shell *sh, size_t argc, char **argv)
 {
-	struct espi_emul_status st;
+	struct usb_espi_status st;
 
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);

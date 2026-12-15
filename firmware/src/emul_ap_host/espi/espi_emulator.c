@@ -6,6 +6,7 @@
 #define DT_DRV_COMPAT cros_espi_emulator
 
 #include "espi_emulator.h"
+#include "usb_request.h"
 
 #include <string.h>
 
@@ -846,7 +847,7 @@ int espi_emul_init_link(void)
 	return link_ready ? 0 : -ETIMEDOUT;
 }
 
-void espi_emul_fill_status(struct espi_emul_status *out)
+void espi_emul_fill_status(struct usb_espi_status *out)
 {
 	const struct espi_emulator_config *cfg = espi_emul_dev->config;
 	struct espi_emulator_data *data = espi_emul_dev->data;
@@ -914,6 +915,139 @@ static void espi_alert_isr(const struct device *port, struct gpio_callback *cb,
 		k_work_submit(&data->alert_work);
 	}
 }
+
+/* USB vendor control request handlers */
+
+/**
+ * @brief Handle host-to-device USB vendor requests for eSPI control.
+ *
+ * Processes @ref USB_REQ_ESPI_RESET, @ref USB_REQ_ESPI_INIT,
+ * @ref USB_REQ_ESPI_VW_SET, and @ref USB_REQ_ESPI_CFG_SET. Unrelated request
+ * indices are ignored.
+ *
+ * @param index USB vendor request ID (wIndex).
+ * @param value Request-specific argument (wValue).
+ * @param buf   Optional request data payload.
+ * @param size  Length of @p buf in bytes.
+ */
+static void espi_usb_to_dev(uint16_t index, uint16_t value, const uint8_t *buf,
+			    size_t size)
+{
+	switch (index) {
+	case USB_REQ_ESPI_RESET:
+	case USB_REQ_ESPI_INIT:
+	case USB_REQ_ESPI_VW_SET:
+	case USB_REQ_ESPI_CFG_SET:
+		if (!device_is_ready(espi_emul_dev)) {
+			LOG_WRN("eSPI emulator device not ready (req=%u)",
+				index);
+			return;
+		}
+		break;
+	default:
+		return;
+	}
+
+	switch (index) {
+	case USB_REQ_ESPI_RESET:
+		(void)espi_emul_reset();
+		break;
+	case USB_REQ_ESPI_INIT:
+		(void)espi_emul_init_link();
+		break;
+	case USB_REQ_ESPI_VW_SET: {
+		uint8_t vw_idx = (uint8_t)((value >> 8) & 0xFFU);
+		uint8_t vw_data = (uint8_t)(value & 0xFFU);
+
+		(void)espi_emul_put_vwire(vw_idx, vw_data);
+		break;
+	}
+	case USB_REQ_ESPI_CFG_SET:
+		if (buf == NULL || size != sizeof(uint32_t)) {
+			LOG_WRN("USB_REQ_ESPI_CFG_SET invalid payload size: %zu",
+				size);
+			break;
+		}
+		if (value > 0x0FFFU) {
+			LOG_WRN("USB_REQ_ESPI_CFG_SET invalid reg addr: 0x%04x",
+				value);
+			break;
+		}
+		(void)espi_emul_set_config(value, sys_get_le32(buf));
+		break;
+	default:
+		break;
+	}
+}
+
+/**
+ * @brief Handle device-to-host USB vendor requests for eSPI status and config.
+ *
+ * Processes @ref USB_REQ_ESPI_GET_STATUS, @ref USB_REQ_ESPI_VW_GET, and
+ * @ref USB_REQ_ESPI_CFG_GET (using @p value as the 12-bit register address).
+ * Unrelated request indices return 0.
+ *
+ * @param index USB vendor request ID (wIndex).
+ * @param value Request-specific argument (wValue, 12-bit reg_addr for CFG_GET).
+ * @param buf   Output buffer for response data.
+ * @param size  Size of @p buf in bytes.
+ *
+ * @return Number of bytes written to @p buf on success, 0 if @p index does not
+ *         match, or a negative errno value on error.
+ */
+static int espi_usb_to_host(uint16_t index, uint16_t value, uint8_t *buf,
+			    size_t size)
+{
+	switch (index) {
+	case USB_REQ_ESPI_GET_STATUS:
+	case USB_REQ_ESPI_VW_GET:
+	case USB_REQ_ESPI_CFG_GET:
+		if (!device_is_ready(espi_emul_dev)) {
+			return -ENODEV;
+		}
+		break;
+	default:
+		return 0;
+	}
+
+	switch (index) {
+	case USB_REQ_ESPI_GET_STATUS:
+	case USB_REQ_ESPI_VW_GET: {
+		struct usb_espi_status st;
+
+		if (size < sizeof(st)) {
+			return -ENOMEM;
+		}
+		espi_emul_fill_status(&st);
+		memcpy(buf, &st, sizeof(st));
+		return sizeof(st);
+	}
+	case USB_REQ_ESPI_CFG_GET: {
+		uint32_t cfg_val = 0;
+		int ret;
+
+		if (size < sizeof(cfg_val)) {
+			return -ENOMEM;
+		}
+		if (value > 0x0FFFU) {
+			return -EINVAL;
+		}
+
+		ret = espi_emul_get_config(value, &cfg_val);
+		if (ret < 0) {
+			return ret;
+		}
+		sys_put_le32(cfg_val, buf);
+		return sizeof(cfg_val);
+	}
+	default:
+		break;
+	}
+
+	return 0;
+}
+
+USB_REQUEST_CALLBACK_DEFINE(espi_usb_to_dev, espi_usb_to_host);
 
 static int espi_emulator_init(const struct device *dev)
 {

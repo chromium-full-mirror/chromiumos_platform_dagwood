@@ -3,8 +3,13 @@
  * found in the LICENSE file.
  */
 
+#ifndef DAGWOOD_USB_REQUEST_H_
+#define DAGWOOD_USB_REQUEST_H_
+
 #include <stddef.h>
 #include <stdint.h>
+
+#include <zephyr/sys/util.h>
 
 #define USB_REQ_EC_RESET 0
 #define USB_REQ_POWER 1
@@ -26,6 +31,13 @@
 #define USB_REQ_AP_GET_TIMINGS 17
 #define USB_REQ_KBD_SET_KSI 18
 #define USB_REQ_KBD_GET_STATE 19
+#define USB_REQ_ESPI_RESET 20
+#define USB_REQ_ESPI_INIT 21
+#define USB_REQ_ESPI_GET_STATUS 22
+#define USB_REQ_ESPI_VW_SET 23
+#define USB_REQ_ESPI_VW_GET 24
+#define USB_REQ_ESPI_CFG_GET 25
+#define USB_REQ_ESPI_CFG_SET 26
 
 #define USB_REQUEST_MAX_BUF_SIZE 128
 
@@ -94,6 +106,35 @@ struct usb_kbd_state {
 	uint8_t reserved[3];
 };
 
+struct usb_espi_status {
+	uint8_t link_ready;
+	uint8_t reset_deasserted;
+	uint8_t alert_pin;
+	uint8_t last_rsp_code;
+	uint16_t target_status;
+	uint16_t alert_count;
+	uint32_t dev_id;
+	uint32_t gen_cfg;
+	uint32_t vw_cfg;
+	/* Target-to-Controller Virtual Wire group states (bits [3:0] data,
+	 * [7:4] valid_seen) */
+	uint8_t vw_rx_idx04;
+	uint8_t vw_rx_idx05;
+	uint8_t vw_rx_idx06;
+	uint8_t vw_rx_idx40;
+	/* Controller-to-Target Virtual Wire group states */
+	uint8_t vw_tx_idx02;
+	uint8_t vw_tx_idx03;
+	uint8_t vw_tx_idx07;
+	uint8_t vw_tx_idx41;
+	uint8_t vw_tx_idx42;
+	uint8_t vw_tx_idx47;
+	/* Transition counters for low-going pulses on SCI#, SMI#, WAKE# */
+	uint16_t sci_pulse_count;
+	uint16_t smi_pulse_count;
+	uint16_t wake_pulse_count;
+} __packed;
+
 struct usb_request_callback {
 	void (*to_dev)(uint16_t index, uint16_t value, const uint8_t *buf,
 		       size_t size);
@@ -108,3 +149,5 @@ struct usb_request_callback {
 		.to_dev = _to_dev,                                 \
 		.to_host = _to_host,                               \
 	}
+
+#endif /* DAGWOOD_USB_REQUEST_H_ */
