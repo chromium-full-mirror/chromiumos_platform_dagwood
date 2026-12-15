@@ -239,6 +239,33 @@
 			    <&gpioj 14 GPIO_ACTIVE_HIGH>, /* KSO16: MCU_IN_KBD_SCANOUT_Q_INT */
 			    <&gpioj 15 GPIO_ACTIVE_HIGH>; /* KSO17: MCU_IN_KBD_SCANOUT_R_INT */
 	};
+	espi_emulator: espi-emulator {
+		compatible = "cros,espi-emulator";
+		qspi = <&quadspi>;
+		pinctrl-0 = <&quadspi_clk_pf10 &quadspi_bk1_io0_pf8
+			     &quadspi_bk1_io1_pf9 &quadspi_bk1_io2_pf7
+			     &quadspi_bk1_io3_pf6>;
+		pinctrl-names = "default";
+		cs-gpios = <&gpiog 6 GPIO_ACTIVE_LOW>;
+		rst-gpios = <&gpiof 11 GPIO_ACTIVE_HIGH>;
+		alert-gpios = <&gpiog 3 (GPIO_ACTIVE_HIGH | GPIO_PULL_UP)>;
+	};
+};
+
+&quadspi_bk1_io0_pf8 {
+	bias-pull-up;
+};
+
+&quadspi_bk1_io1_pf9 {
+	bias-pull-up;
+};
+
+&quadspi_bk1_io2_pf7 {
+	bias-pull-up;
+};
+
+&quadspi_bk1_io3_pf6 {
+	bias-pull-up;
 };
 
 &pinctrl {

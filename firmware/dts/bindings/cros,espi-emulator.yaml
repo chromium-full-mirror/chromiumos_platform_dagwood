@@ -1,0 +1,44 @@
+# Copyright 2026 The ChromiumOS Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+description: |
+  eSPI Controller Emulator node for Dagwood.
+  Emulates an Intel eSPI Host Controller over the MECC 1.8V eSPI pins
+  using the STM32 QUADSPI controller for ESPI_CLK and ESPI_IO[3:0] and
+  Zephyr GPIOs for eSPI_CS0_N, ESPI_RST_N, and eSPI_ALERT0_N.
+
+compatible: "cros,espi-emulator"
+
+include: [base.yaml, pinctrl-device.yaml]
+
+properties:
+  qspi:
+    type: phandle
+    required: true
+    description: |
+      Phandle to the STM32 QUADSPI controller node (&quadspi).
+
+  pinctrl-0:
+    required: true
+
+  pinctrl-names:
+    required: true
+
+  cs-gpios:
+    type: phandle-array
+    required: true
+    description: |
+      eSPI Chip Select 0 output to EC (eSPI_CS0_N, PG6 / MECC pin 163).
+
+  rst-gpios:
+    type: phandle-array
+    required: true
+    description: |
+      eSPI Reset output to EC (ESPI_RST_N, PF11 / MECC pin 111).
+
+  alert-gpios:
+    type: phandle-array
+    required: true
+    description: |
+      eSPI Alert 0 open-drain input from EC (eSPI_ALERT0_N, PG3 / MECC pin 142).

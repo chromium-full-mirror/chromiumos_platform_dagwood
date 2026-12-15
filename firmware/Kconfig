@@ -1,0 +1,13 @@
+# Copyright 2026 The ChromiumOS Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+source "Kconfig.zephyr"
+
+DT_COMPAT_CROS_ESPI_EMULATOR := cros,espi-emulator
+
+config DT_HAS_CROS_ESPI_EMULATOR_ENABLED
+	def_bool $(dt_compat_enabled,$(DT_COMPAT_CROS_ESPI_EMULATOR))
+	depends on !FLASH_STM32_QSPI && !MSPI_STM32_QSPI
+	select PINCTRL
+	select USE_STM32_HAL_QSPI
