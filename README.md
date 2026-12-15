@@ -214,3 +214,5 @@ Reference pinouts and signal mappings between the 200-pin Intel MECC connector a
 - [MECC to ITE IT82002 Mapping](mecc_to_ite_mapping.md) - ITE Tech IT82002 (`ite-aic`) GPIO and peripheral mapping.
 - [MECC to Nuvoton NPCX9 Mapping](mecc_to_npcx_mapping.md) - Nuvoton NPCX9 (`npcx-aic`) GPIO and peripheral mapping.
 - [MECC to Realtek RTS5912 Mapping](mecc_to_rtk_mapping.md) - Realtek RTS5912 (`rtk-aic`) GPIO and peripheral mapping.
+- [eSPI Controller Emulator Theory of Operation](espi_emulator.md) - Architecture, pinout, and interfaces of the implemented eSPI Controller Emulator.
+- [eSPI Controller Emulator Implementation Plan & Design Decisions](espi_emulator_plan.md) - Phased implementation plan and PHY/driver design trade-offs.
