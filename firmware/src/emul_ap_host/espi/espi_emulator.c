@@ -54,6 +54,8 @@ struct espi_emulator_data {
 	const struct device *dev;
 	QSPI_HandleTypeDef hqspi;
 	struct k_mutex lock;
+	struct gpio_callback alert_cb;
+	struct k_work alert_work;
 
 	enum espi_io_mode io_mode;
 	bool link_ready;
@@ -61,11 +63,33 @@ struct espi_emulator_data {
 
 	uint8_t last_rsp_code;
 	uint16_t target_status;
+	atomic_t alert_count;
 
 	uint32_t dev_id;
 	uint32_t gen_cfg;
 	uint32_t ch0_cfg;
 	uint32_t vw_cfg;
+
+	/* Target-to-Controller Virtual Wire states: [7:4] valid_seen, [3:0]
+	 * level */
+	uint8_t vw_rx_idx04;
+	uint8_t vw_rx_idx05;
+	uint8_t vw_rx_idx06;
+	uint8_t vw_rx_idx40;
+
+	/* Controller-to-Target Virtual Wire states: [7:4] valid_sent, [3:0]
+	 * level */
+	uint8_t vw_tx_idx02;
+	uint8_t vw_tx_idx03;
+	uint8_t vw_tx_idx07;
+	uint8_t vw_tx_idx41;
+	uint8_t vw_tx_idx42;
+	uint8_t vw_tx_idx47;
+
+	/* Pulse counters for active-low Target->Controller events */
+	uint16_t sci_pulse_count;
+	uint16_t smi_pulse_count;
+	uint16_t wake_pulse_count;
 };
 
 static const struct device *const espi_emul_dev = DEVICE_DT_INST_GET(0);
@@ -313,6 +337,130 @@ out_cs:
 	return 0;
 }
 
+static void espi_merge_vw_byte(uint8_t *cached, uint8_t rx_data)
+{
+	uint8_t valid_mask = (rx_data >> 4) & 0x0FU;
+	uint8_t wire_vals = rx_data & 0x0FU;
+	uint8_t old_vals = *cached & 0x0FU;
+	uint8_t old_valid = (*cached >> 4) & 0x0FU;
+	uint8_t new_vals = (old_vals & ~valid_mask) | (wire_vals & valid_mask);
+	uint8_t new_valid = (old_valid | valid_mask) & 0x0FU;
+
+	*cached = (uint8_t)((new_valid << 4) | new_vals);
+}
+
+static void espi_record_rx_vwire(struct espi_emulator_data *data, uint8_t index,
+				 uint8_t vw_data)
+{
+	uint8_t valid_mask = (vw_data >> 4) & 0x0FU;
+	uint8_t wire_vals = vw_data & 0x0FU;
+
+	LOG_DBG("RX VWIRE idx=0x%02x data=0x%02x", index, vw_data);
+
+	switch (index) {
+	case ESPI_VW_IDX_04:
+		/*
+		 * TODO(b/597037686): Remove this workaround once Zephyr's
+		 * espi_realtek_rts5912 driver sets valid bits [7:4] on Index
+		 * 0x04 (OOB_RST_ACK, WAKE#, PME#). All targets maintain the
+		 * full 4-bit wire state in bits [3:0].
+		 */
+		vw_data |= 0xF0U;
+		/* Bit 2 is WAKE# (active low) */
+		if ((wire_vals & BIT(2)) == 0U) {
+			data->wake_pulse_count++;
+		}
+		espi_merge_vw_byte(&data->vw_rx_idx04, vw_data);
+		break;
+	case ESPI_VW_IDX_05:
+		espi_merge_vw_byte(&data->vw_rx_idx05, vw_data);
+		break;
+	case ESPI_VW_IDX_06:
+		/* Bit 0 is SCI# (active low), Bit 1 is SMI# (active low) */
+		if ((valid_mask & BIT(0)) && !(wire_vals & BIT(0))) {
+			data->sci_pulse_count++;
+		}
+		if ((valid_mask & BIT(1)) && !(wire_vals & BIT(1))) {
+			data->smi_pulse_count++;
+		}
+		espi_merge_vw_byte(&data->vw_rx_idx06, vw_data);
+		break;
+	case ESPI_VW_IDX_40:
+		espi_merge_vw_byte(&data->vw_rx_idx40, vw_data);
+		break;
+	default:
+		LOG_INF("RX VWIRE other idx=0x%02x data=0x%02x", index,
+			vw_data);
+		break;
+	}
+}
+
+static int espi_get_vwire_locked(struct espi_emulator_data *data)
+{
+	uint8_t tx_buf[1] = { ESPI_CMD_GET_VWIRE };
+	uint8_t rx_buf[1 + 2 * ESPI_MAX_VW_GROUPS_PER_PKT];
+	size_t rx_len = 0;
+	int ret;
+
+	ret = espi_transceive_frame(data, tx_buf, sizeof(tx_buf), rx_buf,
+				    sizeof(rx_buf), true, &rx_len, NULL, NULL);
+	if (ret < 0) {
+		return ret;
+	}
+
+	if (rx_len >= 3) {
+		size_t num_groups = (rx_len - 1U) / 2U;
+
+		for (size_t i = 0; i < num_groups; i++) {
+			uint8_t idx = rx_buf[1U + 2U * i];
+			uint8_t val = rx_buf[2U + 2U * i];
+
+			espi_record_rx_vwire(data, idx, val);
+		}
+	}
+
+	return 0;
+}
+
+/* Drain all pending Target->Controller Virtual Wires if ALERT# or VWIRE_AVAIL
+ * is set */
+static int espi_service_pending_vwires_locked(struct espi_emulator_data *data)
+{
+	const struct espi_emulator_config *cfg = data->dev->config;
+	int ret = 0;
+
+	if (atomic_get(&data->reset_deasserted) == 0) {
+		return 0;
+	}
+
+	for (int iter = 0; iter < 16; iter++) {
+		int alert_level = gpio_pin_get_dt(&cfg->alert);
+
+		if ((iter == 0 || alert_level == 0) &&
+		    !(data->target_status & ESPI_STATUS_VWIRE_AVAIL)) {
+			uint8_t tx_sts[1] = { ESPI_CMD_GET_STATUS };
+
+			ret = espi_transceive_frame(data, tx_sts,
+						    sizeof(tx_sts), NULL, 0,
+						    false, NULL, NULL, NULL);
+			if (ret < 0) {
+				break;
+			}
+		}
+
+		if (!(data->target_status & ESPI_STATUS_VWIRE_AVAIL)) {
+			break;
+		}
+
+		ret = espi_get_vwire_locked(data);
+		if (ret < 0) {
+			break;
+		}
+	}
+
+	return ret;
+}
+
 int espi_emul_get_status(uint16_t *status)
 {
 	struct espi_emulator_data *data = espi_emul_dev->data;
@@ -322,6 +470,12 @@ int espi_emul_get_status(uint16_t *status)
 	k_mutex_lock(&data->lock, K_FOREVER);
 	ret = espi_transceive_frame(data, tx_buf, sizeof(tx_buf), NULL, 0,
 				    false, NULL, NULL, status);
+	if (ret == 0 && (data->target_status & ESPI_STATUS_VWIRE_AVAIL)) {
+		(void)espi_service_pending_vwires_locked(data);
+		if (status) {
+			*status = data->target_status;
+		}
+	}
 	k_mutex_unlock(&data->lock);
 
 	return ret;
@@ -376,6 +530,141 @@ int espi_emul_set_config(uint16_t reg_addr, uint32_t val)
 	return ret;
 }
 
+int espi_emul_put_vwire(uint8_t index, uint8_t vw_data)
+{
+	struct espi_emulator_data *data = espi_emul_dev->data;
+	uint8_t tx_buf[4];
+	uint8_t tx_data = vw_data;
+	int ret;
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+
+	switch (index) {
+	case ESPI_VW_IDX_02:
+		espi_merge_vw_byte(&data->vw_tx_idx02, vw_data);
+		tx_data = data->vw_tx_idx02;
+		break;
+	case ESPI_VW_IDX_03:
+		espi_merge_vw_byte(&data->vw_tx_idx03, vw_data);
+		tx_data = data->vw_tx_idx03;
+		break;
+	case ESPI_VW_IDX_07:
+		espi_merge_vw_byte(&data->vw_tx_idx07, vw_data);
+		tx_data = data->vw_tx_idx07;
+		break;
+	case ESPI_VW_IDX_41:
+		espi_merge_vw_byte(&data->vw_tx_idx41, vw_data);
+		tx_data = data->vw_tx_idx41;
+		break;
+	case ESPI_VW_IDX_42:
+		espi_merge_vw_byte(&data->vw_tx_idx42, vw_data);
+		tx_data = data->vw_tx_idx42;
+		break;
+	case ESPI_VW_IDX_47:
+		espi_merge_vw_byte(&data->vw_tx_idx47, vw_data);
+		tx_data = data->vw_tx_idx47;
+		break;
+	default:
+		break;
+	}
+
+	tx_buf[0] = ESPI_CMD_PUT_VWIRE;
+	tx_buf[1] = 0x00; /* Count = 0 -> 1 Virtual Wire group */
+	tx_buf[2] = index;
+	tx_buf[3] = tx_data;
+
+	ret = espi_transceive_frame(data, tx_buf, sizeof(tx_buf), NULL, 0,
+				    false, NULL, NULL, NULL);
+	if (ret == 0) {
+		/*
+		 * Some Virtual Wires (SUS_WARN#, HOST_RST_WARN, OOB_RST_WARN)
+		 * cause the EC to immediately enqueue an ACK Virtual Wire.
+		 */
+		k_busy_wait(100);
+		(void)espi_service_pending_vwires_locked(data);
+	}
+	k_mutex_unlock(&data->lock);
+
+	return ret;
+}
+
+int espi_emul_get_vwire(void)
+{
+	struct espi_emulator_data *data = espi_emul_dev->data;
+	int ret;
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	ret = espi_service_pending_vwires_locked(data);
+	k_mutex_unlock(&data->lock);
+
+	return ret;
+}
+
+int espi_emul_iord_short(uint16_t io_addr, uint8_t *buf, size_t len)
+{
+	struct espi_emulator_data *data = espi_emul_dev->data;
+	uint8_t tx_buf[3];
+	uint8_t opcode;
+	int ret;
+
+	if (buf == NULL) {
+		return -EINVAL;
+	}
+
+	if (len == 1) {
+		opcode = ESPI_CMD_PUT_IORD_SHORT_1B;
+	} else if (len == 2) {
+		opcode = ESPI_CMD_PUT_IORD_SHORT_2B;
+	} else if (len == 4) {
+		opcode = ESPI_CMD_PUT_IORD_SHORT_4B;
+	} else {
+		return -EINVAL;
+	}
+
+	tx_buf[0] = opcode;
+	sys_put_be16(io_addr, &tx_buf[1]);
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	ret = espi_transceive_frame(data, tx_buf, sizeof(tx_buf), buf, len,
+				    false, NULL, NULL, NULL);
+	k_mutex_unlock(&data->lock);
+
+	return ret;
+}
+
+int espi_emul_iowr_short(uint16_t io_addr, const uint8_t *buf, size_t len)
+{
+	struct espi_emulator_data *data = espi_emul_dev->data;
+	uint8_t tx_buf[7];
+	uint8_t opcode;
+	int ret;
+
+	if (buf == NULL) {
+		return -EINVAL;
+	}
+
+	if (len == 1) {
+		opcode = ESPI_CMD_PUT_IOWR_SHORT_1B;
+	} else if (len == 2) {
+		opcode = ESPI_CMD_PUT_IOWR_SHORT_2B;
+	} else if (len == 4) {
+		opcode = ESPI_CMD_PUT_IOWR_SHORT_4B;
+	} else {
+		return -EINVAL;
+	}
+
+	tx_buf[0] = opcode;
+	sys_put_be16(io_addr, &tx_buf[1]);
+	memcpy(&tx_buf[3], buf, len);
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	ret = espi_transceive_frame(data, tx_buf, 3U + len, NULL, 0, false,
+				    NULL, NULL, NULL);
+	k_mutex_unlock(&data->lock);
+
+	return ret;
+}
+
 int espi_emul_reset(void)
 {
 	const struct espi_emulator_config *cfg = espi_emul_dev->config;
@@ -390,10 +679,27 @@ int espi_emul_reset(void)
 	atomic_set(&data->reset_deasserted, 0);
 	data->last_rsp_code = 0;
 	data->target_status = 0;
+	atomic_set(&data->alert_count, 0);
 	data->dev_id = 0;
 	data->gen_cfg = 0;
 	data->ch0_cfg = 0;
 	data->vw_cfg = 0;
+
+	data->vw_rx_idx04 = 0;
+	data->vw_rx_idx05 = 0;
+	data->vw_rx_idx06 = 0;
+	data->vw_rx_idx40 = 0;
+
+	data->vw_tx_idx02 = 0;
+	data->vw_tx_idx03 = 0;
+	data->vw_tx_idx07 = 0;
+	data->vw_tx_idx41 = 0;
+	data->vw_tx_idx42 = 0;
+	data->vw_tx_idx47 = 0;
+
+	data->sci_pulse_count = 0;
+	data->smi_pulse_count = 0;
+	data->wake_pulse_count = 0;
 
 	/* Assert ESPI_RST_N (low) for 1 ms, then deassert (high) */
 	gpio_pin_set_dt(&cfg->rst, 0);
@@ -422,6 +728,7 @@ int espi_emul_init_link(void)
 	uint32_t ch0_cap = 0;
 	uint32_t ch0_cfg_readback = 0;
 	bool link_ready;
+	uint8_t idx05;
 	int ret;
 
 	/* Always start from a clean ESPI_RESET# pulse */
@@ -520,17 +827,92 @@ int espi_emul_init_link(void)
 	data->link_ready = link_ready;
 	k_mutex_unlock(&data->lock);
 
+	/* 6. Service initial ALERT# / TARGET_BOOT_LOAD_DONE Virtual Wires */
+	(void)WAIT_FOR(espi_emul_get_status(NULL) == 0 &&
+			       (data->vw_rx_idx05 & 0x11U) == 0x11U,
+		       40 * USEC_PER_MSEC, k_msleep(2));
+
 	k_mutex_lock(&data->lock, K_FOREVER);
 	dev_id = data->dev_id;
 	gen_cfg_readback = data->gen_cfg;
 	vw_cfg_readback = data->vw_cfg;
+	idx05 = data->vw_rx_idx05;
 	k_mutex_unlock(&data->lock);
 
 	LOG_INF("eSPI link initialized: dev_id=0x%08x gen_cfg=0x%08x "
-		"vw_cfg=0x%08x ready=%d",
-		dev_id, gen_cfg_readback, vw_cfg_readback, link_ready);
+		"vw_cfg=0x%08x ready=%d idx05=0x%02x",
+		dev_id, gen_cfg_readback, vw_cfg_readback, link_ready, idx05);
 
 	return link_ready ? 0 : -ETIMEDOUT;
+}
+
+void espi_emul_fill_status(struct espi_emul_status *out)
+{
+	const struct espi_emulator_config *cfg = espi_emul_dev->config;
+	struct espi_emulator_data *data = espi_emul_dev->data;
+
+	if (out == NULL) {
+		return;
+	}
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+
+	/* Drain any pending ALERT# / VWIRE_AVAIL before snapshotting status */
+	(void)espi_service_pending_vwires_locked(data);
+
+	out->link_ready = data->link_ready ? 1U : 0U;
+	out->reset_deasserted = atomic_get(&data->reset_deasserted) != 0 ? 1U :
+									   0U;
+	out->alert_pin = (uint8_t)gpio_pin_get_dt(&cfg->alert);
+	out->last_rsp_code = data->last_rsp_code;
+	out->target_status = data->target_status;
+	out->alert_count = (uint16_t)atomic_get(&data->alert_count);
+	out->dev_id = data->dev_id;
+	out->gen_cfg = data->gen_cfg;
+	out->vw_cfg = data->vw_cfg;
+
+	out->vw_rx_idx04 = data->vw_rx_idx04;
+	out->vw_rx_idx05 = data->vw_rx_idx05;
+	out->vw_rx_idx06 = data->vw_rx_idx06;
+	out->vw_rx_idx40 = data->vw_rx_idx40;
+
+	out->vw_tx_idx02 = data->vw_tx_idx02;
+	out->vw_tx_idx03 = data->vw_tx_idx03;
+	out->vw_tx_idx07 = data->vw_tx_idx07;
+	out->vw_tx_idx41 = data->vw_tx_idx41;
+	out->vw_tx_idx42 = data->vw_tx_idx42;
+	out->vw_tx_idx47 = data->vw_tx_idx47;
+
+	out->sci_pulse_count = data->sci_pulse_count;
+	out->smi_pulse_count = data->smi_pulse_count;
+	out->wake_pulse_count = data->wake_pulse_count;
+
+	k_mutex_unlock(&data->lock);
+}
+
+static void espi_alert_work_handler(struct k_work *work)
+{
+	struct espi_emulator_data *data =
+		CONTAINER_OF(work, struct espi_emulator_data, alert_work);
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+	(void)espi_service_pending_vwires_locked(data);
+	k_mutex_unlock(&data->lock);
+}
+
+static void espi_alert_isr(const struct device *port, struct gpio_callback *cb,
+			   uint32_t pins)
+{
+	struct espi_emulator_data *data = espi_emul_dev->data;
+
+	ARG_UNUSED(port);
+	ARG_UNUSED(cb);
+	ARG_UNUSED(pins);
+
+	atomic_inc(&data->alert_count);
+	if (atomic_get(&data->reset_deasserted) != 0) {
+		k_work_submit(&data->alert_work);
+	}
 }
 
 static int espi_emulator_init(const struct device *dev)
@@ -556,6 +938,7 @@ static int espi_emulator_init(const struct device *dev)
 
 	data->dev = dev;
 	k_mutex_init(&data->lock);
+	k_work_init(&data->alert_work, espi_alert_work_handler);
 
 	/* Configure CS0# inactive (high) and RST# high initially */
 	ret = gpio_pin_configure_dt(&cfg->cs, GPIO_OUTPUT_INACTIVE);
@@ -613,10 +996,24 @@ static int espi_emulator_init(const struct device *dev)
 		return -EIO;
 	}
 
-	/* Configure ALERT0# (PG3) open-drain input with pull-up */
+	/* Configure ALERT0# (PG3) open-drain input with pull-up and
+	 * falling-edge IRQ */
 	ret = gpio_pin_configure_dt(&cfg->alert, GPIO_INPUT | GPIO_PULL_UP);
 	if (ret < 0) {
 		LOG_ERR("Failed to configure ALERT0# GPIO: %d", ret);
+		return ret;
+	}
+	gpio_init_callback(&data->alert_cb, espi_alert_isr,
+			   BIT(cfg->alert.pin));
+	ret = gpio_add_callback(cfg->alert.port, &data->alert_cb);
+	if (ret < 0) {
+		LOG_ERR("Failed to add ALERT0# GPIO callback: %d", ret);
+		return ret;
+	}
+	ret = gpio_pin_interrupt_configure_dt(&cfg->alert,
+					      GPIO_INT_EDGE_FALLING);
+	if (ret < 0) {
+		LOG_ERR("Failed to configure ALERT0# IRQ: %d", ret);
 		return ret;
 	}
 

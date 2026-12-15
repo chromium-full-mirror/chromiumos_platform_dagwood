@@ -90,11 +90,67 @@
 #define ESPI_CH1_OP_MAX_VW_SHIFT 16
 #define ESPI_CH1_OP_MAX_VW_MASK (0x3FU << ESPI_CH1_OP_MAX_VW_SHIFT)
 
+/* System Event Virtual Wire Indices */
+/* Ctrl->Target: SLP_S5#[2], SLP_S4#[1], SLP_S3#[0] */
+#define ESPI_VW_IDX_02 0x02
+/* Ctrl->Target: OOB_RST_WARN[2], PLTRST#[1], SUS_STAT#[0] */
+#define ESPI_VW_IDX_03 0x03
+/* Target->Ctrl: PME#[3], WAKE#[2], OOB_RST_ACK[0] */
+#define ESPI_VW_IDX_04 0x04
+/* Target->Ctrl: BOOT_STATUS[3], ERR_NF[2], ERR_F[1], BOOT_DONE[0] */
+#define ESPI_VW_IDX_05 0x05
+/* Target->Ctrl: HOST_RST_ACK[3], RCIN#[2], SMI#[1], SCI#[0] */
+#define ESPI_VW_IDX_06 0x06
+/* Ctrl->Target: NMIOUT#[2], SMIOUT#[1], HOST_RST_WARN[0] */
+#define ESPI_VW_IDX_07 0x07
+/* Target->Ctrl: DNX_ACK[1], SUS_ACK#[0] */
+#define ESPI_VW_IDX_40 0x40
+/* Ctrl->Target: SLP_A#[3], SUS_PWRDN_ACK[1], SUS_WARN#[0] */
+#define ESPI_VW_IDX_41 0x41
+/* Ctrl->Target: SLP_WLAN#[1], SLP_LAN#[0] */
+#define ESPI_VW_IDX_42 0x42
+/* Ctrl->Target: HOST_C10[0] */
+#define ESPI_VW_IDX_47 0x47
+
+/* Helper to construct a single-wire VW data byte: Valid bit (b+4) | Level bit
+ * (b) */
+#define ESPI_VW_WIRE_BYTE(bit_pos, level) \
+	((uint8_t)(BIT((bit_pos) + 4) | (((level) ? 1U : 0U) << (bit_pos))))
+
 enum espi_io_mode {
 	ESPI_IO_MODE_SINGLE = 0,
 	ESPI_IO_MODE_DUAL = 1,
 	ESPI_IO_MODE_QUAD = 2,
 };
+
+struct espi_emul_status {
+	uint8_t link_ready;
+	uint8_t reset_deasserted;
+	uint8_t alert_pin;
+	uint8_t last_rsp_code;
+	uint16_t target_status;
+	uint16_t alert_count;
+	uint32_t dev_id;
+	uint32_t gen_cfg;
+	uint32_t vw_cfg;
+	/* Target-to-Controller Virtual Wire group states (bits [3:0] data,
+	 * [7:4] valid_seen) */
+	uint8_t vw_rx_idx04;
+	uint8_t vw_rx_idx05;
+	uint8_t vw_rx_idx06;
+	uint8_t vw_rx_idx40;
+	/* Controller-to-Target Virtual Wire group states */
+	uint8_t vw_tx_idx02;
+	uint8_t vw_tx_idx03;
+	uint8_t vw_tx_idx07;
+	uint8_t vw_tx_idx41;
+	uint8_t vw_tx_idx42;
+	uint8_t vw_tx_idx47;
+	/* Transition counters for low-going pulses on SCI#, SMI#, WAKE# */
+	uint16_t sci_pulse_count;
+	uint16_t smi_pulse_count;
+	uint16_t wake_pulse_count;
+} __packed;
 
 /**
  * @brief Pulse ESPI_RST_N and reset the eSPI controller emulator state.
@@ -150,5 +206,59 @@ int espi_emul_get_config(uint16_t reg_addr, uint32_t *val);
  * @return 0 on success, or a negative errno value on error.
  */
 int espi_emul_set_config(uint16_t reg_addr, uint32_t val);
+
+/**
+ * @brief Send a Controller-to-Target Virtual Wire group via PUT_VWIRE.
+ *
+ * Merges valid wire updates into the cached group state before transmitting
+ * and drains any immediate Target->Controller ACK Virtual Wires.
+ *
+ * @param index Virtual Wire group index (e.g., @ref ESPI_VW_IDX_02).
+ * @param data  Virtual Wire data byte (Valid[7:4] | Level[3:0]).
+ *
+ * @return 0 on success, or a negative errno value on error.
+ */
+int espi_emul_put_vwire(uint8_t index, uint8_t data);
+
+/**
+ * @brief Drain pending Target-to-Controller Virtual Wires via GET_VWIRE.
+ *
+ * @return 0 on success, or a negative errno value on error.
+ */
+int espi_emul_get_vwire(void);
+
+/**
+ * @brief Perform a Peripheral Channel Short I/O read (PUT_IORD_SHORT).
+ *
+ * @param io_addr 16-bit target I/O port address.
+ * @param buf     Destination buffer of at least @p len bytes.
+ * @param len     Transfer length in bytes (must be 1, 2, or 4).
+ *
+ * @return 0 on success, -EINVAL for invalid arguments, or a negative errno
+ *         value on transfer error.
+ */
+int espi_emul_iord_short(uint16_t io_addr, uint8_t *buf, size_t len);
+
+/**
+ * @brief Perform a Peripheral Channel Short I/O write (PUT_IOWR_SHORT).
+ *
+ * @param io_addr 16-bit target I/O port address.
+ * @param buf     Source buffer of at least @p len bytes.
+ * @param len     Transfer length in bytes (must be 1, 2, or 4).
+ *
+ * @return 0 on success, -EINVAL for invalid arguments, or a negative errno
+ *         value on transfer error.
+ */
+int espi_emul_iowr_short(uint16_t io_addr, const uint8_t *buf, size_t len);
+
+/**
+ * @brief Populate a snapshot of the eSPI controller emulator status.
+ *
+ * Drains any pending Virtual Wires before copying the current link state,
+ * cached registers, Virtual Wire states, and pulse counters into @p out.
+ *
+ * @param out Output structure to populate (ignored if NULL).
+ */
+void espi_emul_fill_status(struct espi_emul_status *out);
 
 #endif /* DAGWOOD_ESPI_EMULATOR_H_ */
