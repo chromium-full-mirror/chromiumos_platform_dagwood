@@ -88,7 +88,7 @@ static int cmd_set_tach(const struct shell *sh, size_t argc, char **argv)
 /* clang-format off */
 SHELL_STATIC_SUBCMD_SET_CREATE(fan_cmds,
         SHELL_CMD_ARG(get_pwm, NULL, "get_pwm", cmd_get_pwm, 1, 0),
-        SHELL_CMD_ARG(set_tach, NULL, SHELL_HELP("set_tach", "rpm"),
+        SHELL_CMD_ARG(set_tach, NULL, SHELL_HELP("Set fan tachometer", "<rpm>"),
 		      cmd_set_tach, 2, 0),
         SHELL_SUBCMD_SET_END);
 /* clang-format on */

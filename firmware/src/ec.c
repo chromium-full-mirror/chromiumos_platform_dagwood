@@ -201,7 +201,8 @@ static int cmd_ec_power(const struct shell *sh, size_t argc, char **argv)
 /* clang-format off */
 SHELL_STATIC_SUBCMD_SET_CREATE(ec_cmds,
 	SHELL_CMD_ARG(io_sweep, NULL, "io_sweep", cmd_io_sweep, 1, 0),
-	SHELL_CMD_ARG(power, NULL, "power on|off", cmd_ec_power, 2, 0),
+	SHELL_CMD_ARG(power, NULL, SHELL_HELP("Control EC power", "<on|off>"),
+		      cmd_ec_power, 2, 0),
 	SHELL_CMD_ARG(reset, NULL, "reset", cmd_ec_reset, 1, 0),
 	SHELL_SUBCMD_SET_END);
 /* clang-format on */

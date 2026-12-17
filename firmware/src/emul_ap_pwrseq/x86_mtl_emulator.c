@@ -624,9 +624,11 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 		      1, 0),
 	SHELL_CMD_ARG(timings, NULL, "Show AP power sequence timings",
 		      cmd_ap_timings, 1, 0),
-	SHELL_CMD_ARG(mode, NULL, "Set/get AP mode: ap mode [auto|manual]",
+	SHELL_CMD_ARG(mode, NULL,
+		      SHELL_HELP("Set/get AP mode", "[auto|manual]"),
 		      cmd_ap_mode, 1, 1),
-	SHELL_CMD_ARG(set, NULL, "Set output signal: ap set <signal> <0|1>",
+	SHELL_CMD_ARG(set, NULL,
+		      SHELL_HELP("Set output signal", "<signal> <0|1>"),
 		      cmd_ap_set, 3, 0),
 	SHELL_SUBCMD_SET_END);
 

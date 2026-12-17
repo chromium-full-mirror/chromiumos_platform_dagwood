@@ -103,7 +103,9 @@ static int cmd_i2c_mux(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-SHELL_CMD_ARG_REGISTER(i2c_mux, &dsub_device_name, "I2C multiplexer control",
+SHELL_CMD_ARG_REGISTER(i2c_mux, &dsub_device_name,
+		       SHELL_HELP("Select I2C multiplexer port",
+				  "<device> <port>"),
 		       cmd_i2c_mux, 3, 0);
 
 static int i2c_mux_init(const struct device *dev)

@@ -68,8 +68,9 @@ static int cmd_acok(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-SHELL_CMD_ARG_REGISTER(acok, NULL, "Set/get ACOK: acok [on|off|1|0]", cmd_acok,
-		       1, 1);
+SHELL_CMD_ARG_REGISTER(acok, NULL,
+		       SHELL_HELP("Set/get ACOK state", "[on|off|1|0]"),
+		       cmd_acok, 1, 1);
 
 static void ec_acok_to_dev(uint16_t index, uint16_t value, const uint8_t *buf,
 			   size_t size)

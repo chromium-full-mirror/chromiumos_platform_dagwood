@@ -228,7 +228,8 @@ static int cmd_i2c_target_reset(const struct shell *sh, size_t argc,
 
 SHELL_STATIC_SUBCMD_SET_CREATE(
 	i2c_target_cmds,
-	SHELL_CMD_ARG(reset, NULL, "reset [device] - Reset I2C target state",
+	SHELL_CMD_ARG(reset, NULL,
+		      SHELL_HELP("Reset I2C target state", "[device]"),
 		      cmd_i2c_target_reset, 1, 1),
 	SHELL_SUBCMD_SET_END);
 

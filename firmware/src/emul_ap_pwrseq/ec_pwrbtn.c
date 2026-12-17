@@ -101,8 +101,9 @@ static int cmd_pwrbtn(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-SHELL_CMD_ARG_REGISTER(pwrbtn, NULL, "Press EC power button: pwrbtn [ms]",
-		       cmd_pwrbtn, 1, 1);
+SHELL_CMD_ARG_REGISTER(pwrbtn, NULL,
+		       SHELL_HELP("Press EC power button", "[ms]"), cmd_pwrbtn,
+		       1, 1);
 
 static void ec_pwrbtn_to_dev(uint16_t index, uint16_t value, const uint8_t *buf,
 			     size_t size)
